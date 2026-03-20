@@ -1,0 +1,64 @@
+listen: ":8080"
+
+check:
+  path: "/check"
+  trusted_headers:
+    - "X-Forwarded-For"
+    - "X-Real-IP"
+  block_status: 403
+  block_message: "Access denied: too many failed login attempts"
+
+fail:
+  path: "/fail"
+  ip_param: "ip"
+
+window:
+  duration: 10m
+  max_failures: 5
+  max_tracked_ips: 100000
+
+ban:
+  duration: 1h
+
+whitelist:
+  - 127.0.0.1/8
+  - 10.0.0.0/8
+  - 192.168.0.0/16
+  - ::1/128
+
+trusted_proxies:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 127.0.0.0/8
+
+store:
+  type: json
+  path: /data/authguard.json
+  autosave_interval: 30s
+
+api:
+  enabled: true
+  prefix: "/api"
+  secret: "${AUTHGUARD_SECRET}"
+
+notify:
+  webhook:
+    enabled: false
+    url: "${WEBHOOK_URL}"
+    method: POST
+    headers:
+      Authorization: "${WEBHOOK_AUTH}"
+  email:
+    enabled: false
+    smtp_host: "${SMTP_HOST}"
+    smtp_port: 587
+    smtp_user: "${SMTP_USER}"
+    smtp_pass: "${SMTP_PASSWORD}"
+    from: "${SMTP_FROM}"
+    to:
+      - "${SMTP_TO}"
+    subject: "[Alert] WebDAV IP Banned"
+    use_tls: false
+    use_starttls: true
+    insecure_skip_verify: false

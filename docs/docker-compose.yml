@@ -1,0 +1,60 @@
+version: "3.8"
+
+services:
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/traefik.yml:ro
+      - ./traefik/dynamic:/dynamic:ro
+      - ./traefik/acme:/acme
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik.entrypoints=websecure"
+      - "traefik.http.routers.traefik.rule=Host(`traefik.example.com`)"
+      - "traefik.http.routers.traefik.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik.service=api@internal"
+      - "traefik.http.routers.traefik.middlewares=auth"
+      - "traefik.http.middlewares.auth.basicauth.users=admin:$$2y$$05$$..."  # htpasswd生成
+    networks:
+      - proxy
+
+  webdav:
+    image: ghcr.io/hacdias/webdav:latest
+    container_name: webdav
+    restart: unless-stopped
+    depends_on:
+      - traefik
+    volumes:
+      - ./webdav/config.yml:/config.yml:ro
+      - ./webdav/data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.webdav.rule=Host(`webdav.example.com`)"
+      - "traefik.http.routers.webdav.entrypoints=websecure"
+      - "traefik.http.routers.webdav.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.webdav.middlewares=webdav-headers,webdav-dest"
+      - "traefik.http.services.webdav.loadbalancer.server.port=6065"
+      - "traefik.http.middlewares.webdav-headers.headers.customRequestHeaders.X-Forwarded-For=true"
+      - "traefik.http.middlewares.webdav-dest.headers.customRequestHeaders.Destination={{ urlquery \"dest\" }}"
+    logging:
+      driver: journald
+      options:
+        tag: webdav
+        labels: container_name
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    driver: bridge

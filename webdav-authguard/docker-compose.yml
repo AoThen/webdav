@@ -1,0 +1,65 @@
+version: "3.8"
+
+services:
+  authguard:
+    build: .
+    container_name: authguard
+    restart: unless-stopped
+    volumes:
+      - ./config.yml:/app/config.yml:ro
+      - ./data:/data
+    environment:
+      - AUTHGUARD_SECRET=${AUTHGUARD_SECRET:-your-secret-key}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.authguard.loadbalancer.server.port=8080"
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/traefik.yml:ro
+      - ./traefik/acme:/acme
+    networks:
+      - proxy
+
+  webdav:
+    image: ghcr.io/hacdias/webdav:latest
+    container_name: webdav
+    restart: unless-stopped
+    volumes:
+      - ./webdav/config.yml:/config.yml:ro
+      - ./webdav/data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.webdav.rule=Host(`webdav.example.com`)"
+      - "traefik.http.routers.webdav.entrypoints=websecure"
+      - "traefik.http.routers.webdav.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.webdav.middlewares=authguard-check,authguard-errors"
+      - "traefik.http.services.webdav.loadbalancer.server.port=6065"
+      - "traefik.http.middlewares.authguard-check.forwardauth.address=http://authguard:8080/check"
+      - "traefik.http.middlewares.authguard-check.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.authguard-errors.errors.status=401"
+      - "traefik.http.middlewares.authguard-errors.errors.service=authguard"
+      - "traefik.http.middlewares.authguard-errors.errors.query=/fail?ip={client_ip}"
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    driver: bridge
