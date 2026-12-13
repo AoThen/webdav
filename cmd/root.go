@@ -3,16 +3,17 @@ package cmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coreos/go-systemd/v22/activation"
-	"github.com/hacdias/webdav/v5/lib"
+	"github.com/hacdias/webdav/v6/internal/lib"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 )
@@ -23,8 +24,8 @@ func init() {
 	flags.StringP("address", "a", lib.DefaultAddress, "address to listen on")
 	flags.IntP("port", "p", lib.DefaultPort, "port to listen on")
 	flags.BoolP("tls", "t", lib.DefaultTLS, "enable TLS")
-	flags.String("cert", lib.DefaultCert, "path to TLS certificate")
-	flags.String("key", lib.DefaultKey, "path to TLS key")
+	flags.String("cert", "", "path to TLS certificate")
+	flags.String("key", "", "path to TLS key")
 	flags.StringP("prefix", "P", lib.DefaultPrefix, "URL path prefix")
 }
 
@@ -34,8 +35,9 @@ var rootCmd = &cobra.Command{
 	Long: `If you don't set "config", it will look for a configuration file called
 config.{json, toml, yaml, yml} in the following directories:
 
-- ./
 - /etc/webdav/
+- the directory of the webdav binary
+- ./
 
 The precedence of the configuration values are as follows:
 
@@ -48,6 +50,9 @@ The environment variables are prefixed by "WD_" followed by the option
 name in caps. So to set "cert" via an env variable, you should
 set WD_CERT.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Flags parsed fine, so usage would not help with what fails from here.
+		cmd.SilenceUsage = true
+
 		flags := cmd.Flags()
 
 		cfgFilename, _ := flags.GetString("config")
@@ -81,33 +86,37 @@ set WD_CERT.`,
 			return err
 		}
 
-		server := &http.Server{Handler: handler}
+		// No read or write timeouts, which would cut off large transfers.
+		server := &http.Server{
+			Handler:           handler,
+			ReadHeaderTimeout: 30 * time.Second,
+			IdleTimeout:       5 * time.Minute,
+		}
 
 		// Trap exiting signals
 		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
+		failed := make(chan error, 1)
 		go func() {
 			zap.L().Info("listening", zap.String("address", listener.Addr().String()))
 
-			var err error
 			if cfg.TLS {
-				err = server.ServeTLS(listener, cfg.Cert, cfg.Key)
+				failed <- server.ServeTLS(listener, cfg.Cert, cfg.Key)
 			} else {
-				err = server.Serve(listener)
+				failed <- server.Serve(listener)
 			}
-
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				zap.L().Error("failed to start server", zap.Error(err))
-			}
-
-			quit <- os.Interrupt
 		}()
 
-		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-		signal := <-quit
-
-		zap.L().Info("caught signal, shutting down", zap.Stringer("signal", signal))
-		_ = server.Shutdown(context.Background())
+		select {
+		case err := <-failed:
+			// Shutdown has not run, so this is never [http.ErrServerClosed].
+			zap.L().Error("failed to start server", zap.Error(err))
+			return err
+		case sig := <-quit:
+			zap.L().Info("caught signal, shutting down", zap.Stringer("signal", sig))
+			_ = server.Shutdown(context.Background())
+		}
 
 		return nil
 	},
@@ -137,7 +146,8 @@ func getListener(cfg *lib.Config) (net.Listener, error) {
 		address = cfg.Address[5:]
 		network = "unix"
 	} else {
-		address = fmt.Sprintf("%s:%d", cfg.Address, cfg.Port)
+		// Accept both "::1" and "[::1]", the form that worked before JoinHostPort.
+		address = net.JoinHostPort(strings.Trim(cfg.Address, "[]"), strconv.Itoa(cfg.Port))
 		network = "tcp"
 	}
 

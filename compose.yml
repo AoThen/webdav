@@ -3,12 +3,13 @@ name: webdav
 services:
   app:
     container_name: webdav
-    image: 'webdav:test'
+    image: 'ghcr.io/hacdias/webdav:v6'
     ports:
      - '6065:6065'
-    security_opt:
-      - label=type:container_runtime_t
     restart: always
     volumes:
-      - ./data:/data
-      - ./config.yml:/config.yml:ro
+      - data:/data
+      - ./config.yml:/etc/webdav/config.yml:ro
+
+volumes:
+  data:
